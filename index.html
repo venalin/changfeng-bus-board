@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="description" content="长风片区久事公交实时站牌：136、766、846、876、普陀社区巴士到站时间与全线站点。">
+  <meta name="theme-color" content="#07111a">
+  <title>长风站牌 · 久事公交实时到站</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%234fe0cf'/%3E%3Cpath d='M18 20c0-3.3 2.7-6 6-6h16c3.3 0 6 2.7 6 6v22c0 2.2-1.8 4-4 4v4h-6v-4H28v4h-6v-4c-2.2 0-4-1.8-4-4V20zm4 2v12h20V22H22zm2 19a2.5 2.5 0 100 5 2.5 2.5 0 000-5zm16 0a2.5 2.5 0 100 5 2.5 2.5 0 000-5z' fill='%2307141c'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="assets/styles.css">
+  <script src="assets/routes.js" defer></script>
+  <script src="assets/app.js" defer></script>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <a class="brand" href="#/" aria-label="长风站牌首页">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" fill="none">
+            <rect x="5" y="4.5" width="22" height="21" rx="5.5" stroke="currentColor" stroke-width="2.2"/>
+            <path d="M8.5 12.5h15v6.2h-15z" fill="currentColor" opacity=".9"/>
+            <circle cx="10.5" cy="23" r="2.6" fill="currentColor"/>
+            <circle cx="21.5" cy="23" r="2.6" fill="currentColor"/>
+            <path d="M10 8h2M20 8h2" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+          </svg>
+        </span>
+        <span class="brand-copy">
+          <strong>长风站牌</strong>
+          <span>久事公交 · 实时到站</span>
+        </span>
+      </a>
+      <div class="topbar-right">
+        <span id="net-status" class="net-pill" data-state="loading" role="status" aria-live="polite">
+          <i aria-hidden="true"></i><span id="net-status-text">连接中</span>
+        </span>
+        <div class="clock" aria-label="当前时间">
+          <span id="clock-time" class="clock-time">--:--:--</span>
+          <span id="clock-date" class="clock-date">--</span>
+        </div>
+      </div>
+    </header>
+
+    <main id="main" class="main" tabindex="-1">
+      <noscript>
+        <div class="notice notice-error">需要开启 JavaScript 才能查看实时公交数据。</div>
+      </noscript>
+    </main>
+
+    <footer class="site-footer">
+      <p>数据来源：上海随申行开放接口（久事公交实时数据）。线路站点快照生成于 <span id="footer-snapshot">--</span>，实时到站仅在打开页面或点击“刷新”时获取，不会在后台定时请求。</p>
+      <p>到站时间为系统预测，受路况、天气等影响可能波动，请以现场车辆和站牌显示为准。</p>
+    </footer>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>
