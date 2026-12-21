@@ -18,6 +18,32 @@
   const ROUTES = DATA.routes;
   const ROUTE_BY_ID = Object.fromEntries(ROUTES.map((route) => [route.id, route]));
   const ACCENT_RGB = Object.fromEntries(ROUTES.map((route) => [route.id, hexToRgb(route.accent)]));
+  // 首页卡片（一个站牌一张卡；136 路有两个站牌）。顺序由 routes.js 的 homeCards 决定。
+  const HOME_CARDS = (Array.isArray(DATA.homeCards) && DATA.homeCards.length
+    ? DATA.homeCards
+    : ROUTES.map((route) => ({
+        id: route.id,
+        routeId: route.id,
+        stopName: route.home.stopName,
+        direction: route.home.direction,
+        toward: route.home.toward,
+        note: route.home.note,
+      }))
+  )
+    .map((card) => {
+      const route = ROUTE_BY_ID[card.routeId];
+      if (!route) return null;
+      return {
+        ...card,
+        id: String(card.id || card.routeId),
+        route,
+        name: route.name,
+        short: route.short,
+        accent: route.accent,
+      };
+    })
+    .filter(Boolean);
+  const HOME_CARD_BY_ID = Object.fromEntries(HOME_CARDS.map((card) => [card.id, card]));
   const CITY_CODE = (DATA.meta && DATA.meta.cityCode) || '310100';
   const API_BASE = 'https://api.shmaas.net';
   const DIRECT_MODE = new URLSearchParams(location.search).has('direct');
@@ -68,7 +94,7 @@
   const state = {
     view: 'loading',
     home: {
-      dirs: {}, // routeId -> '0' | '1'，首页卡片当前展示的方向
+      dirs: {}, // cardId -> '0' | '1'，首页卡片当前展示的方向
       refreshing: false,
       lastSuccessAt: 0,
       loadedOnce: false,
@@ -539,8 +565,9 @@
     return '暂无实时信息';
   }
 
-  function cardAriaLabel(route, record) {
-    const ctx = getHomeContext(route);
+  function cardAriaLabel(card, record) {
+    const route = card.route;
+    const ctx = getHomeContext(card);
     const base = `${route.name}，本站${ctx.stop.name}，开往${ctx.toward}方向${ctx.isReversed ? '（反方向）' : ''}`;
     if (record && record.board) {
       const pair = record.board.slots.map((slot, index) => `${index === 0 ? '第一班' : '第二班'}${slotAria(slot)}`);
@@ -564,36 +591,39 @@
     return `<span class="route-badge"><span class="route-badge-num">${esc(label)}</span><span class="route-badge-unit">路</span></span>`;
   }
 
-  function getHomeContext(route) {
-    const wanted = state.home.dirs[route.id];
-    let dir = wanted === '0' || wanted === '1' ? wanted : route.home.direction;
+  function getHomeContext(card) {
+    const route = card.route;
+    const wanted = state.home.dirs[card.id];
+    let dir = wanted === '0' || wanted === '1' ? wanted : card.direction;
     let dirData = route.directions[dir];
-    let stop = dirData ? dirData.stops.find((item) => item.name === route.home.stopName) : null;
+    let stop = dirData ? dirData.stops.find((item) => item.name === card.stopName) : null;
     if (!stop) {
-      dir = route.home.direction;
+      dir = card.direction;
       dirData = route.directions[dir];
+      const configuredStopId = card.stopId != null ? String(card.stopId) : '';
       stop =
-        dirData.stops.find((item) => item.id === route.home.stopId) ||
-        dirData.stops.find((item) => item.name === route.home.stopName) ||
+        (configuredStopId && dirData.stops.find((item) => item.id === configuredStopId)) ||
+        dirData.stops.find((item) => item.name === card.stopName) ||
         dirData.stops[0];
     }
-    const isReversed = dir !== route.home.direction;
-    const toward = isReversed ? dirData.destination : route.home.toward;
+    const isReversed = dir !== card.direction;
+    const toward = isReversed ? dirData.destination : card.toward;
     return { dir, dirData, stop, isReversed, toward };
   }
 
-  function getHomeRecord(route) {
-    const ctx = getHomeContext(route);
-    return etaStore.get(etaKey(route.id, ctx.dir, ctx.stop.id)) || null;
+  function getHomeRecord(card) {
+    const ctx = getHomeContext(card);
+    return etaStore.get(etaKey(card.routeId, ctx.dir, ctx.stop.id)) || null;
   }
 
-  function homeCardHtml(route) {
-    const ctx = getHomeContext(route);
+  function homeCardHtml(card) {
+    const route = card.route;
+    const ctx = getHomeContext(card);
     const rgb = ACCENT_RGB[route.id];
-    const record = getHomeRecord(route);
+    const record = getHomeRecord(card);
     const loading = !record || (!record.board && !record.error);
-    return `<article class="route-card${ctx.isReversed ? ' is-reversed' : ''}" data-route="${route.id}" style="--accent:${route.accent};--accent-rgb:${rgb}">
-      <a class="route-open" href="${routeHash(route.id, ctx.dir, ctx.stop.id)}" aria-label="${esc(cardAriaLabel(route, record))}"><span class="sr-only">查看${esc(route.name)}全线</span></a>
+    return `<article class="route-card${ctx.isReversed ? ' is-reversed' : ''}" data-card="${esc(card.id)}" style="--accent:${route.accent};--accent-rgb:${rgb}">
+      <a class="route-open" href="${routeHash(route.id, ctx.dir, ctx.stop.id)}" aria-label="${esc(cardAriaLabel(card, record))}"><span class="sr-only">查看${esc(route.name)}全线</span></a>
       <div class="route-main">
         ${badgeHtml(route)}
         <div class="route-info">
@@ -602,7 +632,7 @@
           <p class="route-home-stop"><span class="stop-pin" aria-hidden="true">${ICONS.pin}</span>本站 <strong>${esc(ctx.stop.name)}</strong></p>
           <p class="route-order"><span class="fastest-chip" hidden>${ICONS.bolt}最快到站</span><span class="reverse-chip"${ctx.isReversed ? '' : ' hidden'}>反方向</span></p>
         </div>
-        <button class="dir-toggle${ctx.isReversed ? ' is-reversed' : ''}" type="button" data-route="${route.id}" aria-pressed="${ctx.isReversed}" aria-label="切换${esc(route.name)}方向，当前开往${esc(ctx.toward)}" title="${ctx.isReversed ? '切回原方向' : '切换到反方向'}">
+        <button class="dir-toggle${ctx.isReversed ? ' is-reversed' : ''}" type="button" data-card="${esc(card.id)}" aria-pressed="${ctx.isReversed}" aria-label="切换${esc(route.name)}（${esc(ctx.stop.name)}）方向，当前开往${esc(ctx.toward)}" title="${ctx.isReversed ? '切回原方向' : '切换到反方向'}">
           <span class="dir-toggle-icon" aria-hidden="true">${ICONS.swap}</span><span class="dir-toggle-text">换向</span>
         </button>
       </div>
@@ -616,13 +646,13 @@
 
   function computeFastest() {
     let best = null;
-    for (const route of ROUTES) {
-      const record = getHomeRecord(route);
+    for (const card of HOME_CARDS) {
+      const record = getHomeRecord(card);
       if (!record || !record.board) continue;
       for (const slot of record.board.slots) {
         if (slot.kind !== 'arriving') continue;
         if (!best || slot.minutes < best.minutes) {
-          best = { routeId: route.id, name: route.name, minutes: slot.minutes };
+          best = { cardId: card.id, routeId: card.routeId, name: card.route.name, minutes: slot.minutes };
         }
       }
     }
@@ -636,8 +666,8 @@
     }
     let hasAnyBoard = false;
     let anyError = false;
-    for (const route of ROUTES) {
-      const record = getHomeRecord(route);
+    for (const card of HOME_CARDS) {
+      const record = getHomeRecord(card);
       if (record && record.board) hasAnyBoard = true;
       if (record && record.error) anyError = true;
     }
@@ -646,43 +676,44 @@
     return `<p class="fastest-eyebrow">最快到站</p><p class="fastest-value is-empty"><span>${text}</span></p>`;
   }
 
-  function updateHomeCard(route) {
-    const card = document.querySelector(`.route-card[data-route="${route.id}"]`);
-    if (!card) return;
-    const ctx = getHomeContext(route);
-    const record = getHomeRecord(route);
+  function updateHomeCard(cardData) {
+    const cardEl = document.querySelector(`.route-card[data-card="${cardData.id}"]`);
+    if (!cardEl) return;
+    const route = cardData.route;
+    const ctx = getHomeContext(cardData);
+    const record = getHomeRecord(cardData);
     const loading = !record || (!record.board && !record.error);
-    const arrivalsEl = card.querySelector('[data-arrivals]');
+    const arrivalsEl = cardEl.querySelector('[data-arrivals]');
     if (arrivalsEl) arrivalsEl.innerHTML = renderArrivals(record, { loading });
-    card.classList.toggle('is-updating', !!(record && record.inflight));
-    card.classList.toggle('is-reversed', ctx.isReversed);
+    cardEl.classList.toggle('is-updating', !!(record && record.inflight));
+    cardEl.classList.toggle('is-reversed', ctx.isReversed);
 
-    const openLink = card.querySelector('.route-open');
+    const openLink = cardEl.querySelector('.route-open');
     if (openLink) {
       openLink.setAttribute('href', routeHash(route.id, ctx.dir, ctx.stop.id));
-      openLink.setAttribute('aria-label', cardAriaLabel(route, record));
+      openLink.setAttribute('aria-label', cardAriaLabel(cardData, record));
     }
-    const towardEl = card.querySelector('.route-toward strong');
+    const towardEl = cardEl.querySelector('.route-toward strong');
     if (towardEl) towardEl.textContent = ctx.toward;
-    const stopEl = card.querySelector('.route-home-stop strong');
+    const stopEl = cardEl.querySelector('.route-home-stop strong');
     if (stopEl) stopEl.textContent = ctx.stop.name;
-    const reverseChip = card.querySelector('.reverse-chip');
+    const reverseChip = cardEl.querySelector('.reverse-chip');
     if (reverseChip) reverseChip.hidden = !ctx.isReversed;
 
-    const toggle = card.querySelector('.dir-toggle');
+    const toggle = cardEl.querySelector('.dir-toggle');
     if (toggle) {
       toggle.classList.toggle('is-reversed', ctx.isReversed);
       toggle.classList.toggle('is-busy', !!(record && record.inflight));
       toggle.setAttribute('aria-pressed', ctx.isReversed ? 'true' : 'false');
-      toggle.setAttribute('aria-label', `切换${route.name}方向，当前开往${ctx.toward}`);
+      toggle.setAttribute('aria-label', `切换${route.name}（${ctx.stop.name}）方向，当前开往${ctx.toward}`);
       toggle.setAttribute('title', ctx.isReversed ? '切回原方向' : '切换到反方向');
     }
-    const hourEls = card.querySelectorAll('.route-hours b');
+    const hourEls = cardEl.querySelectorAll('.route-hours b');
     if (hourEls.length >= 2) {
       hourEls[0].textContent = ctx.dirData.first;
       hourEls[1].textContent = ctx.dirData.last;
     }
-    const countEl = card.querySelector('.route-more-count');
+    const countEl = cardEl.querySelector('.route-more-count');
     if (countEl) countEl.textContent = `${ctx.dirData.stops.length} 站`;
   }
 
@@ -690,12 +721,12 @@
     const fastest = computeFastest();
     const heroEl = document.getElementById('hero-fastest');
     if (heroEl) heroEl.innerHTML = renderFastestHtml(fastest);
-    for (const route of ROUTES) {
-      const card = document.querySelector(`.route-card[data-route="${route.id}"]`);
-      if (!card) continue;
-      const isFastest = !!(fastest && fastest.routeId === route.id);
-      card.classList.toggle('is-fastest', isFastest);
-      const chip = card.querySelector('.fastest-chip');
+    for (const cardData of HOME_CARDS) {
+      const cardEl = document.querySelector(`.route-card[data-card="${cardData.id}"]`);
+      if (!cardEl) continue;
+      const isFastest = !!(fastest && fastest.cardId === cardData.id);
+      cardEl.classList.toggle('is-fastest', isFastest);
+      const chip = cardEl.querySelector('.fastest-chip');
       if (chip) chip.hidden = !isFastest;
     }
   }
@@ -725,7 +756,7 @@
   }
 
   function syncHomeFromStore() {
-    for (const route of ROUTES) updateHomeCard(route);
+    for (const card of HOME_CARDS) updateHomeCard(card);
     updateHomeFastest();
     updateHomeNotice();
     updateHomeMeta();
@@ -744,7 +775,7 @@
         <div class="hero-copy">
           <p class="eyebrow">SHANGHAI JIUSHI BUS · LIVE BOARD</p>
           <h1 id="home-title">长风片区<span>实时站牌</span></h1>
-          <p class="hero-sub">桂巷新村 · 长风公园 · 枣阳路桐柏路<span class="dot-sep">/</span>5 条线路，点卡片上的换向箭头可看同一站的反方向</p>
+          <p class="hero-sub">桂巷新村 · 长风公园 · 枣阳路桐柏路<span class="dot-sep">/</span>${ROUTES.length} 条线路 · ${HOME_CARDS.length} 个站牌，点卡片上的换向箭头可看同一站的反方向</p>
         </div>
         <div class="hero-side">
           <div class="fastest-card" id="hero-fastest" aria-live="polite">${renderFastestHtml(computeFastest())}</div>
@@ -761,7 +792,7 @@
           <span><i class="legend-dot legend-live" aria-hidden="true"></i>预计到站：车辆已在途，时间为到本站的预测</span>
           <span><i class="legend-dot legend-wait" aria-hidden="true"></i>首站待发：首站计划发车，并非本站到站时间</span>
         </div>
-        <div class="route-list" id="home-route-list">${ROUTES.map(homeCardHtml).join('')}</div>
+        <div class="route-list" id="home-route-list">${HOME_CARDS.map(homeCardHtml).join('')}</div>
         <div class="board-foot">
           <span>数据来源：上海随申行开放接口（久事公交实时数据）</span>
           <span>点击任意线路查看全线 · 需要更新时点“刷新”</span>
@@ -778,7 +809,7 @@
         const btn = event.target.closest('.dir-toggle');
         if (!btn) return;
         event.preventDefault();
-        void toggleHomeDirection(btn.dataset.route);
+        void toggleHomeDirection(btn.dataset.card);
       });
     }
 
@@ -786,36 +817,37 @@
     void refreshHome({ force: false });
   }
 
-  async function toggleHomeDirection(routeId) {
+  async function toggleHomeDirection(cardId) {
     if (state.view !== 'home') return;
-    const route = ROUTE_BY_ID[routeId];
-    if (!route) return;
-    const cur = getHomeContext(route);
+    const card = HOME_CARD_BY_ID[cardId];
+    if (!card) return;
+    const route = card.route;
+    const cur = getHomeContext(card);
     const nextDir = cur.dir === '0' ? '1' : '0';
     const nextData = route.directions[nextDir];
-    const nextStop = nextData && nextData.stops.find((item) => item.name === route.home.stopName);
+    const nextStop = nextData && nextData.stops.find((item) => item.name === card.stopName);
     if (!nextStop) {
       showToast('反方向没有找到同一站点');
       return;
     }
 
-    state.home.dirs[route.id] = nextDir;
-    updateHomeCard(route);
+    state.home.dirs[card.id] = nextDir;
+    updateHomeCard(card);
     updateHomeFastest();
     if (!state.home.refreshing) setNetStatus('loading', '获取中');
 
     const task = loadEta(route, nextDir, nextStop.id, { force: false });
-    updateHomeCard(route);
+    updateHomeCard(card);
     try {
       await task;
       if (state.view === 'home') {
-        updateHomeCard(route);
+        updateHomeCard(card);
         updateHomeFastest();
         if (!state.home.refreshing) setNetStatus('live', '实时');
       }
     } catch (err) {
       if (state.view === 'home') {
-        updateHomeCard(route);
+        updateHomeCard(card);
         updateHomeFastest();
         const record = etaStore.get(etaKey(route.id, nextDir, nextStop.id));
         if (!state.home.refreshing) setNetStatus(record && record.board ? 'partial' : 'error', record && record.board ? '部分延迟' : '更新失败');
@@ -839,9 +871,9 @@
     updateHomeMeta();
 
     const results = await Promise.allSettled(
-      ROUTES.map((route) => {
-        const ctx = getHomeContext(route);
-        return loadEta(route, ctx.dir, ctx.stop.id, { force });
+      HOME_CARDS.map((card) => {
+        const ctx = getHomeContext(card);
+        return loadEta(card.route, ctx.dir, ctx.stop.id, { force });
       })
     );
 
@@ -863,14 +895,14 @@
 
     if (failed.length) {
       const reasons = [...new Set(failed.map((item) => (item.reason && item.reason.message) || '请求失败'))];
-      const anyBoard = ROUTES.some((route) => {
-        const record = getHomeRecord(route);
+      const anyBoard = HOME_CARDS.some((card) => {
+        const record = getHomeRecord(card);
         return !!(record && record.board);
       });
-      const allFailed = failed.length === ROUTES.length;
+      const allFailed = failed.length === HOME_CARDS.length;
       state.home.notice = {
         type: allFailed ? 'error' : 'warn',
-        title: allFailed ? '实时数据暂时没有取到' : `有 ${failed.length} 条线路暂未更新`,
+        title: allFailed ? '实时数据暂时没有取到' : `有 ${failed.length} 个站牌暂未更新`,
         text: `${reasons.slice(0, 2).join('；')}。${anyBoard ? '已保留上次成功的数据，' : ''}请点击右上角“刷新”重试。`,
       };
     }
