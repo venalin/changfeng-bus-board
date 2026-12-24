@@ -62,6 +62,11 @@
     { id: 'allorigins', build: (target) => `https://api.allorigins.win/raw?url=${encodeURIComponent(target)}` },
     { id: 'codetabs', build: (target) => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(target)}` },
   ];
+  // 只看是否下雨：Open-Meteo 免费、无需 key，坐标取长风公园附近；直连失败时走上面的转发池。
+  const WEATHER_URL = 'https://api.open-meteo.com/v1/forecast?latitude=31.230&longitude=121.405&current=precipitation,rain,showers,weather_code&timezone=Asia%2FShanghai&forecast_days=1';
+  const WEATHER_TTL_MS = 10 * 60 * 1000;
+  const WEATHER_RAIN_CODES = new Set([51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82, 95, 96, 99]);
+  const WEATHER_SNOW_CODES = new Set([71, 73, 75, 77, 85, 86]);
   const MOBILE_MQ = window.matchMedia('(max-width: 980px)');
   const REDUCED_MOTION = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
@@ -86,6 +91,10 @@
       '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s7-5.2 7-11a7 7 0 1 0-14 0c0 5.8 7 11 7 11z"/><circle cx="12" cy="10" r="2.6"/></svg>',
     wheelchair:
       '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12.5" cy="4.2" r="1.9" fill="currentColor" stroke="none"/><path d="M11.5 8v6h4.6l2.3 5"/><path d="M11.5 11h4"/><circle cx="9" cy="17.4" r="4.1"/></svg>',
+    weatherCloud:
+      '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 18h10a4 4 0 0 0 .8-7.92A5.5 5.5 0 0 0 7.2 8.6 4.7 4.7 0 0 0 7 18z"/></svg>',
+    weatherRain:
+      '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 15h10a4 4 0 0 0 .8-7.92A5.5 5.5 0 0 0 7.2 5.6 4.7 4.7 0 0 0 7 15z"/><path d="M8 18.5l-1 2.2M12 18.5l-1 2.2M16 18.5l-1 2.2"/></svg>',
   };
 
   /** key: `${routeId}|${direction}|${stopId}` -> { board, payload, fetchedAt, error, inflight } */
@@ -106,6 +115,13 @@
       selectedStopId: null,
       panelToken: 0,
       refreshing: false,
+    },
+    weather: {
+      hasData: false,
+      raining: false,
+      fetchedAt: 0,
+      error: null,
+      inflight: null,
     },
   };
 
@@ -345,6 +361,147 @@
     }
 
     throw new Error(lastReason ? `实时数据通道暂时不可用（${lastReason}）` : '实时数据通道暂时不可用');
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* 天气（只看是否在下雨）                                              */
+  /* ------------------------------------------------------------------ */
+
+  function isRainingNow(payload) {
+    const cur = payload && payload.current;
+    if (!cur || typeof cur !== 'object') return null;
+    const toNum = (value) => {
+      if (value === null || value === undefined || value === '') return null;
+      const num = Number(value);
+      return Number.isFinite(num) ? num : null;
+    };
+    const code = toNum(cur.weather_code);
+    const precipitation = toNum(cur.precipitation);
+    const rain = toNum(cur.rain);
+    const showers = toNum(cur.showers);
+    if ((rain !== null && rain > 0) || (showers !== null && showers > 0)) return true;
+    if (code !== null && WEATHER_RAIN_CODES.has(code)) return true;
+    if (code !== null && WEATHER_SNOW_CODES.has(code)) return false;
+    if (precipitation !== null && precipitation > 0) return true;
+    return false;
+  }
+
+  async function requestWeather() {
+    let lastReason = '';
+    try {
+      const json = await fetchJsonOnce(WEATHER_URL, 5000);
+      if (json && json.current && typeof json.current === 'object') return json;
+      lastReason = '天气数据格式异常';
+    } catch (err) {
+      lastReason = (err && err.message) || '直连失败';
+    }
+
+    const deadline = Date.now() + 10000;
+    const order = RELAYS.map((_, offset) => (relayIndex + offset) % RELAYS.length);
+    const now = Date.now();
+    const ready = order.filter((index) => (relayCooldownUntil.get(RELAYS[index].id) || 0) <= now);
+    const candidates = ready.length ? ready : order;
+    for (const index of candidates) {
+      const remaining = deadline - Date.now();
+      if (remaining < 500) break;
+      const relay = RELAYS[index];
+      try {
+        const json = await fetchJsonOnce(relay.build(WEATHER_URL), Math.min(RELAY_TIMEOUT_MS, remaining));
+        if (json && json.current && typeof json.current === 'object') {
+          relayIndex = index;
+          relayCooldownUntil.delete(relay.id);
+          return json;
+        }
+        lastReason = '天气数据格式异常';
+      } catch (err) {
+        lastReason = (err && err.message) || '请求失败';
+      }
+      relayCooldownUntil.set(relay.id, Date.now() + RELAY_COOLDOWN_MS);
+    }
+    throw new Error(lastReason ? `天气服务暂时不可用（${lastReason}）` : '天气服务暂时不可用');
+  }
+
+  function initRainLayer() {
+    const layer = document.getElementById('rain-layer');
+    if (!layer || layer.childElementCount) return;
+    let html = '';
+    for (let i = 0; i < 64; i += 1) {
+      const x = (-4 + Math.random() * 108).toFixed(2);
+      const delay = (-Math.random() * 2.2).toFixed(2);
+      const dur = (0.75 + Math.random() * 0.8).toFixed(2);
+      const len = (14 + Math.random() * 24).toFixed(0);
+      const op = (0.25 + Math.random() * 0.5).toFixed(2);
+      html += `<i class="rain-drop" style="--x:${x}vw;--delay:${delay}s;--dur:${dur}s;--len:${len}px;--op:${op}"></i>`;
+    }
+    layer.innerHTML = html;
+  }
+
+  function applyWeatherUI() {
+    const pill = document.getElementById('weather-pill');
+    const longEl = document.getElementById('weather-long');
+    const shortEl = document.getElementById('weather-short');
+    const iconEl = document.getElementById('weather-icon');
+    const w = state.weather;
+    let stateName = 'loading';
+    let longText = '天气获取中';
+    let shortText = '天气…';
+    let icon = ICONS.weatherCloud;
+    if (w.hasData) {
+      if (w.raining) {
+        stateName = 'rain';
+        longText = '正在下雨';
+        shortText = '下雨';
+        icon = ICONS.weatherRain;
+      } else {
+        stateName = 'dry';
+        longText = '没有下雨';
+        shortText = '无雨';
+      }
+    } else if (w.error && !w.inflight) {
+      stateName = 'error';
+      longText = '天气未知';
+      shortText = '天气未知';
+    }
+    if (pill) {
+      pill.dataset.state = stateName;
+      if (w.error && w.hasData) pill.title = '天气更新失败，沿用上次结果';
+      else if (stateName === 'error') pill.title = '天气服务暂时不可用';
+      else pill.title = '上海长风公园附近是否下雨';
+      pill.setAttribute('aria-label', `长风公园附近天气：${longText}`);
+    }
+    if (longEl) longEl.textContent = longText;
+    if (shortEl) shortEl.textContent = shortText;
+    if (iconEl) iconEl.innerHTML = icon;
+    document.body.classList.toggle('is-raining', !!(w.hasData && w.raining));
+  }
+
+  function loadWeather({ force = false } = {}) {
+    const w = state.weather;
+    const fresh = w.hasData && !w.error && Date.now() - w.fetchedAt < WEATHER_TTL_MS;
+    if (!force && fresh) return Promise.resolve(w);
+    if (w.inflight) return w.inflight;
+    const promise = (async () => {
+      try {
+        const payload = await requestWeather();
+        const raining = isRainingNow(payload);
+        if (raining === null) throw new Error('天气数据格式异常');
+        w.raining = raining;
+        w.hasData = true;
+        w.fetchedAt = Date.now();
+        w.error = null;
+        w.inflight = null;
+        applyWeatherUI();
+        return w;
+      } catch (err) {
+        w.error = { message: (err && err.message) || '天气获取失败', at: Date.now() };
+        w.inflight = null;
+        applyWeatherUI();
+        throw err;
+      }
+    })();
+    w.inflight = promise;
+    applyWeatherUI();
+    return promise;
   }
 
   function buildBoard(payload, now) {
@@ -860,6 +1017,7 @@
     if (state.view !== 'home' || state.home.refreshing) return;
     state.home.refreshing = true;
     if (manual) resetRelays();
+    void loadWeather({ force: manual || force }).catch(() => {});
 
     const btn = document.getElementById('home-refresh');
     if (btn) {
@@ -1129,7 +1287,10 @@
 
     const token = ++state.route.panelToken;
     state.route.refreshing = true;
-    if (manual) resetRelays();
+    if (manual) {
+      resetRelays();
+      void loadWeather({ force: true }).catch(() => {});
+    }
     renderStopPanel(prev || null, { busy: true });
 
     try {
@@ -1316,6 +1477,9 @@
     if (snapshotEl) snapshotEl.textContent = String((DATA.meta && DATA.meta.generatedAt) || '').slice(0, 10) || '--';
 
     updateClock(new Date());
+    initRainLayer();
+    applyWeatherUI();
+    void loadWeather({ force: false }).catch(() => {});
     handleRouteChange();
 
     window.addEventListener('hashchange', handleRouteChange);
