@@ -168,6 +168,72 @@ svg { display: block; }
 .net-pill[data-state="partial"] { color: var(--warn); border-color: rgba(255, 198, 92, 0.3); background: rgba(255, 198, 92, 0.08); }
 .net-pill[data-state="error"] { color: var(--danger); border-color: rgba(255, 129, 120, 0.32); background: rgba(255, 129, 120, 0.08); }
 
+.weather-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--text-2);
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid var(--line);
+  white-space: nowrap;
+  transition: color 0.25s ease, border-color 0.25s ease, background 0.25s ease;
+}
+.weather-pill .weather-icon { display: inline-grid; place-items: center; }
+.weather-pill .ico { width: 15px; height: 15px; }
+.weather-pill .weather-short { display: none; }
+.weather-pill[data-state="rain"] { color: #9fdcff; border-color: rgba(112, 183, 255, 0.42); background: rgba(112, 183, 255, 0.13); }
+.weather-pill[data-state="loading"] { color: var(--warn); border-color: rgba(255, 198, 92, 0.28); background: rgba(255, 198, 92, 0.07); }
+.weather-pill[data-state="error"] { color: var(--text-3); }
+
+/* ---------- Rain overlay ---------- */
+
+.rain-layer {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  overflow: hidden;
+  pointer-events: none;
+}
+body.is-raining .rain-layer {
+  display: block;
+  animation: rain-fade 0.7s ease both;
+}
+.rain-layer::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(180deg, rgba(20, 54, 82, 0.22) 0%, rgba(8, 26, 40, 0.12) 55%, rgba(6, 18, 28, 0.18) 100%);
+}
+.rain-drop {
+  position: absolute;
+  top: -22vh;
+  left: var(--x);
+  width: 1.5px;
+  height: var(--len);
+  border-radius: 999px;
+  opacity: var(--op);
+  background: linear-gradient(to bottom, rgba(190, 228, 255, 0), rgba(190, 228, 255, 0.85));
+  transform: translate3d(0, -20vh, 0) rotate(-12deg);
+  animation: rain-fall var(--dur) linear infinite;
+  animation-delay: var(--delay);
+  will-change: transform;
+}
+@keyframes rain-fall {
+  from { transform: translate3d(0, -20vh, 0) rotate(-12deg); }
+  to { transform: translate3d(9vw, 124vh, 0) rotate(-12deg); }
+}
+@keyframes rain-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
 .clock { display: flex; flex-direction: column; align-items: flex-end; line-height: 1.15; }
 .clock-time {
   font-family: var(--font-num);
@@ -1398,11 +1464,25 @@ svg { display: block; }
   .brand-mark { width: 40px; height: 40px; flex-basis: 40px; border-radius: 12px; }
   .brand-mark svg { width: 24px; height: 24px; }
   .brand-copy strong { font-size: 17px; }
-  .brand-copy span { font-size: 11px; letter-spacing: 0.03em; }
-  .topbar-right { gap: 10px; }
+  .brand-copy span { display: none; }
+  .topbar-right { gap: 8px; }
   .clock-time { font-size: 19px; }
   .clock-date { font-size: 11px; }
   .net-pill { padding: 5px 9px; font-size: 11px; }
+  .weather-pill { padding: 5px 8px; gap: 0; font-size: 11px; }
+  .weather-pill .weather-long { display: none; }
+  .weather-pill .weather-short {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+  .weather-pill .ico { width: 15px; height: 15px; }
 
   .hero h1 { font-size: 31px; }
   .hero-sub { font-size: 13px; }
@@ -1517,7 +1597,11 @@ svg { display: block; }
   .route-badge { min-width: 70px; }
   .route-main { gap: 8px; }
   .dir-toggle { min-height: 32px; padding: 0 8px; }
-  .brand-copy span { display: none; }
+  .topbar { gap: 6px; }
+  .topbar-right { gap: 6px; }
+  .net-pill { padding: 5px 7px; }
+  .weather-pill { padding: 5px 7px; }
+  .clock-time { font-size: 18px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1526,5 +1610,13 @@ svg { display: block; }
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+  .rain-drop { display: none; }
+  .rain-layer::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    opacity: 0.55;
+    background-image: repeating-linear-gradient(105deg, transparent 0 18px, rgba(190, 228, 255, 0.16) 18px 19px, transparent 19px 36px);
   }
 }
