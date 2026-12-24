@@ -5,7 +5,7 @@ window.BUS_APP_DATA = {
   "meta": {
     "cityCode": "310100",
     "source": "上海随申行开放接口 · 久事公交实时数据",
-    "generatedAt": "2026-12-21T17:09:26+08:00",
+    "generatedAt": "2026-12-24T18:55:48+08:00",
     "order": [
       "013600",
       "076600",
@@ -19,7 +19,9 @@ window.BUS_APP_DATA = {
       "013600-jinshajiang",
       "084600",
       "087600",
-      "100003"
+      "100003",
+      "084600-fuquan",
+      "087600-fuquan"
     ]
   },
   "routes": [
@@ -1952,6 +1954,24 @@ window.BUS_APP_DATA = {
       "direction": "0",
       "toward": "少年儿童图书馆",
       "note": "本方向经光复西路中山北路、大渡河路枣阳路，可前往上海少年儿童图书馆（长风馆）。"
+    },
+    {
+      "id": "084600-fuquan",
+      "routeId": "084600",
+      "stopName": "福泉路天山西路",
+      "stopId": "1",
+      "direction": "1",
+      "toward": "长风公园",
+      "note": "开往长风公园方向：从福泉路天山西路始发，途经长风公园站。"
+    },
+    {
+      "id": "087600-fuquan",
+      "routeId": "087600",
+      "stopName": "福泉路天山西路",
+      "stopId": "1",
+      "direction": "1",
+      "toward": "长风公园",
+      "note": "开往长风公园方向：从福泉路天山西路始发，途经长风公园站。"
     }
   ]
 };
