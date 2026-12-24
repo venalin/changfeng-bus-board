@@ -33,6 +33,11 @@
         <span id="net-status" class="net-pill" data-state="loading" role="status" aria-live="polite">
           <i aria-hidden="true"></i><span id="net-status-text">连接中</span>
         </span>
+        <span id="weather-pill" class="weather-pill" data-state="loading" role="status" aria-live="polite" title="上海长风公园附近是否下雨">
+          <span class="weather-icon" id="weather-icon" aria-hidden="true"></span>
+          <span class="weather-long" id="weather-long">天气获取中</span>
+          <span class="weather-short" id="weather-short">天气…</span>
+        </span>
         <div class="clock" aria-label="当前时间">
           <span id="clock-time" class="clock-time">--:--:--</span>
           <span id="clock-date" class="clock-date">--</span>
@@ -52,6 +57,7 @@
     </footer>
   </div>
 
+  <div id="rain-layer" class="rain-layer" aria-hidden="true"></div>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 </body>
 </html>
