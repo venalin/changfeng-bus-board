@@ -48,19 +48,23 @@
   const API_BASE = 'https://api.shmaas.net';
   const DIRECT_MODE = new URLSearchParams(location.search).has('direct');
   const CACHE_TTL_MS = 24000;
-  const RELAY_TIMEOUT_MS = 4000;
-  const RELAY_TOTAL_BUDGET_MS = 16000;
+  const RELAY_BATCH_TIMEOUT_MS = 4000;
+  const RELAY_TOTAL_BUDGET_MS = 15000;
+  const RELAY_BATCH_SIZE = 3;
   const RELAY_COOLDOWN_MS = 5 * 60 * 1000;
   const CORX_PUBLIC_KEY = 'corx_wurhkSx9Z5GkXBs85bu8iyqJ-963qATW';
   // 公开只读的 CORS 转发服务：把同样的 GET 请求原样转给随申行接口，并补上跨域响应头。
-  // 按顺序尝试，某个通道失败会自动切到下一个；正常时只会用到第一个。
+  // 每批同时并发尝试 3 个通道，谁先成功用谁；一批全失败再换下一批，避免被单个慢/挂通道拖死。
   const RELAYS = [
+    { id: 'cors.dev', build: (target) => `https://proxy.cors.dev/${target}` },
     { id: 'cors.tools', build: (target) => `https://cors.tools/proxy?url=${encodeURIComponent(target)}` },
     { id: 'corx', build: (target) => `https://corx.envx.cn/fetch?url=${encodeURIComponent(target)}&corx-key=${CORX_PUBLIC_KEY}` },
     { id: 'corsmirror', build: (target) => `https://corsmirror.com/v1?url=${encodeURIComponent(target)}` },
+    { id: 'cors-anywhere', build: (target) => `https://cors-anywhere.com/${target}` },
     { id: 'yumus', build: (target) => `https://proxy.yumus.cn/${target}` },
     { id: 'allorigins', build: (target) => `https://api.allorigins.win/raw?url=${encodeURIComponent(target)}` },
     { id: 'codetabs', build: (target) => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(target)}` },
+    { id: 'cors.lol', build: (target) => `https://api.cors.lol/?url=${encodeURIComponent(target)}` },
   ];
   // 只看是否下雨：Open-Meteo 免费、无需 key，坐标取长风公园附近；直连失败时走上面的转发池。
   const WEATHER_URL = 'https://api.open-meteo.com/v1/forecast?latitude=31.230&longitude=121.405&current=precipitation,rain,showers,weather_code&timezone=Asia%2FShanghai&forecast_days=1';
@@ -263,9 +267,14 @@
     return /超过阈值|限流|频繁|forbidden|禁止/i.test(String(json.errMsg || ''));
   }
 
-  async function fetchJsonOnce(url, timeoutMs) {
+  async function fetchJsonOnce(url, timeoutMs, externalSignal) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), Math.max(800, timeoutMs));
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) controller.abort();
+      else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
     try {
       // 只用最普通的跨域 GET：不自定义请求头、不用 cache:no-store，避免触发 CORS 预检。
       const res = await fetch(url, { method: 'GET', mode: 'cors', credentials: 'omit', signal: controller.signal });
@@ -283,6 +292,11 @@
       }
       return json;
     } catch (err) {
+      if (externalSignal && externalSignal.aborted) {
+        const aborted = new Error('已取消');
+        aborted.aborted = true;
+        throw aborted;
+      }
       if (err && err.name === 'AbortError') {
         const error = new Error('请求超时');
         error.relayFailure = true;
@@ -296,12 +310,70 @@
       throw err;
     } finally {
       clearTimeout(timer);
+      if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
     }
   }
 
   function resetRelays() {
     relayIndex = 0;
     relayCooldownUntil.clear();
+  }
+
+  async function requestViaRelayPool(target, isUsable, getReason, errorPrefix = '实时数据通道暂时不可用') {
+    const deadline = Date.now() + RELAY_TOTAL_BUDGET_MS;
+    const order = RELAYS.map((_, offset) => (relayIndex + offset) % RELAYS.length);
+    const now = Date.now();
+    const ready = order.filter((index) => (relayCooldownUntil.get(RELAYS[index].id) || 0) <= now);
+    const pool = ready.length ? ready : order;
+    let lastReason = '';
+
+    for (let start = 0; start < pool.length; start += RELAY_BATCH_SIZE) {
+      const remaining = deadline - Date.now();
+      if (remaining < 700) break;
+      const batch = pool.slice(start, start + RELAY_BATCH_SIZE);
+      const batchController = new AbortController();
+      const timeoutMs = Math.min(RELAY_BATCH_TIMEOUT_MS, remaining);
+      const attempts = batch.map((index) => {
+        const relay = RELAYS[index];
+        return (async () => {
+          try {
+            const json = await fetchJsonOnce(relay.build(target), timeoutMs, batchController.signal);
+            if (isUsable(json)) return { ok: true, index, relay, json };
+            return { ok: false, index, relay, reason: getReason ? getReason(json) : '返回数据格式异常' };
+          } catch (err) {
+            if (err && err.aborted) return { ok: false, aborted: true, index, relay, reason: '已取消' };
+            return { ok: false, index, relay, reason: (err && err.message) || '请求失败' };
+          }
+        })();
+      });
+      const winner = await new Promise((resolve) => {
+        let pending = attempts.length;
+        let settled = false;
+        attempts.forEach((attempt) => {
+          attempt.then((result) => {
+            if (settled) return;
+            if (result.ok) {
+              settled = true;
+              batchController.abort();
+              resolve(result);
+              return;
+            }
+            if (result.aborted) return;
+            relayCooldownUntil.set(result.relay.id, Date.now() + RELAY_COOLDOWN_MS);
+            lastReason = result.reason || lastReason;
+            pending -= 1;
+            if (pending <= 0) resolve(null);
+          });
+        });
+      });
+      if (winner) {
+        relayIndex = winner.index;
+        relayCooldownUntil.delete(winner.relay.id);
+        return winner.json;
+      }
+    }
+
+    throw new Error(lastReason ? `${errorPrefix}（${lastReason}）` : errorPrefix);
   }
 
   async function requestEta(route, dir, stopId) {
@@ -327,40 +399,17 @@
       return json.data && typeof json.data === 'object' ? json.data : {};
     }
 
-    const deadline = Date.now() + RELAY_TOTAL_BUDGET_MS;
-    const order = RELAYS.map((_, offset) => (relayIndex + offset) % RELAYS.length);
-    const now = Date.now();
-    const ready = order.filter((index) => (relayCooldownUntil.get(RELAYS[index].id) || 0) <= now);
-    const candidates = ready.length ? ready : order;
-    let lastReason = '';
-
-    for (const index of candidates) {
-      const remaining = deadline - Date.now();
-      if (remaining < 500) break;
-      const relay = RELAYS[index];
-      let json;
-      try {
-        json = await fetchJsonOnce(relay.build(target), Math.min(RELAY_TIMEOUT_MS, remaining));
-      } catch (err) {
-        lastReason = (err && err.message) || '请求失败';
-        relayCooldownUntil.set(relay.id, Date.now() + RELAY_COOLDOWN_MS);
-        continue;
-      }
-      if (typeof json.errCode === 'number' && json.errCode === 0) {
-        relayIndex = index;
-        relayCooldownUntil.delete(relay.id);
-        return json.data && typeof json.data === 'object' ? json.data : {};
-      }
-      if (isRelaySideApiError(json)) {
-        lastReason = apiErrorMessage(json);
-        relayCooldownUntil.set(relay.id, Date.now() + RELAY_COOLDOWN_MS);
-        continue;
-      }
+    const json = await requestViaRelayPool(
+      target,
+      (item) => !!item && typeof item.errCode === 'number' && (item.errCode === 0 || !isRelaySideApiError(item)),
+      (item) => apiErrorMessage(item),
+      '实时数据通道暂时不可用'
+    );
+    if (typeof json.errCode === 'number' && json.errCode !== 0) {
       // 上游接口明确返回了业务错误（参数、城市码等），换转发通道也无济于事。
       throw new Error(apiErrorMessage(json));
     }
-
-    throw new Error(lastReason ? `实时数据通道暂时不可用（${lastReason}）` : '实时数据通道暂时不可用');
+    return json.data && typeof json.data === 'object' ? json.data : {};
   }
 
   /* ------------------------------------------------------------------ */
@@ -387,38 +436,19 @@
   }
 
   async function requestWeather() {
-    let lastReason = '';
     try {
       const json = await fetchJsonOnce(WEATHER_URL, 5000);
       if (json && json.current && typeof json.current === 'object') return json;
-      lastReason = '天气数据格式异常';
-    } catch (err) {
-      lastReason = (err && err.message) || '直连失败';
+    } catch (_) {
+      /* 直连失败（如被 Cloudflare 验证或网络不通）时改走转发池 */
     }
 
-    const deadline = Date.now() + 10000;
-    const order = RELAYS.map((_, offset) => (relayIndex + offset) % RELAYS.length);
-    const now = Date.now();
-    const ready = order.filter((index) => (relayCooldownUntil.get(RELAYS[index].id) || 0) <= now);
-    const candidates = ready.length ? ready : order;
-    for (const index of candidates) {
-      const remaining = deadline - Date.now();
-      if (remaining < 500) break;
-      const relay = RELAYS[index];
-      try {
-        const json = await fetchJsonOnce(relay.build(WEATHER_URL), Math.min(RELAY_TIMEOUT_MS, remaining));
-        if (json && json.current && typeof json.current === 'object') {
-          relayIndex = index;
-          relayCooldownUntil.delete(relay.id);
-          return json;
-        }
-        lastReason = '天气数据格式异常';
-      } catch (err) {
-        lastReason = (err && err.message) || '请求失败';
-      }
-      relayCooldownUntil.set(relay.id, Date.now() + RELAY_COOLDOWN_MS);
-    }
-    throw new Error(lastReason ? `天气服务暂时不可用（${lastReason}）` : '天气服务暂时不可用');
+    return requestViaRelayPool(
+      WEATHER_URL,
+      (item) => !!(item && item.current && typeof item.current === 'object'),
+      () => '天气数据格式异常',
+      '天气服务暂时不可用'
+    );
   }
 
   function initRainLayer() {
