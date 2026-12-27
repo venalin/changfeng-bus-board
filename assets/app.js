@@ -46,6 +46,7 @@
   const HOME_CARD_BY_ID = Object.fromEntries(HOME_CARDS.map((card) => [card.id, card]));
   const CITY_CODE = (DATA.meta && DATA.meta.cityCode) || '310100';
   const API_BASE = 'https://api.shmaas.net';
+  const CLOUD_RELAY_URL = 'https://changfeng-d2gho3js9ccf3a4cf-1301033953.ap-shanghai.app.tcloudbase.com/bus';
   const DIRECT_MODE = new URLSearchParams(location.search).has('direct');
   const CACHE_TTL_MS = 24000;
   const RELAY_BATCH_TIMEOUT_MS = 4000;
@@ -376,6 +377,16 @@
     throw new Error(lastReason ? `${errorPrefix}（${lastReason}）` : errorPrefix);
   }
 
+  function parseEtaResponse(json) {
+    if (!json || typeof json !== 'object') throw new Error('返回数据格式异常');
+    if (json.retCode !== undefined && json.retCode !== 0) throw new Error(apiErrorMessage(json));
+    if (typeof json.errCode !== 'number') {
+      throw new Error(`实时数据转发失败：${json.message || json.error || apiErrorMessage(json)}`);
+    }
+    if (json.errCode !== 0) throw new Error(apiErrorMessage(json));
+    return json.data && typeof json.data === 'object' ? json.data : {};
+  }
+
   async function requestEta(route, dir, stopId) {
     const dirData = route.directions[dir];
     const stop = dirData && dirData.stops.find((item) => item.id === String(stopId));
@@ -390,26 +401,16 @@
       cityCode: CITY_CODE,
       _t: String(Date.now()),
     };
-    const target = `${API_BASE}/traffic/v1/getbusstoparrivedetails?${new URLSearchParams(params).toString()}`;
+    const query = new URLSearchParams(params).toString();
 
     if (DIRECT_MODE) {
-      const json = await fetchJsonOnce(target, 12000);
-      if (json.retCode !== undefined && json.retCode !== 0) throw new Error(apiErrorMessage(json));
-      if (typeof json.errCode === 'number' && json.errCode !== 0) throw new Error(apiErrorMessage(json));
-      return json.data && typeof json.data === 'object' ? json.data : {};
+      const json = await fetchJsonOnce(`${API_BASE}/traffic/v1/getbusstoparrivedetails?${query}`, 12000);
+      return parseEtaResponse(json);
     }
 
-    const json = await requestViaRelayPool(
-      target,
-      (item) => !!item && typeof item.errCode === 'number' && (item.errCode === 0 || !isRelaySideApiError(item)),
-      (item) => apiErrorMessage(item),
-      '实时数据通道暂时不可用'
-    );
-    if (typeof json.errCode === 'number' && json.errCode !== 0) {
-      // 上游接口明确返回了业务错误（参数、城市码等），换转发通道也无济于事。
-      throw new Error(apiErrorMessage(json));
-    }
-    return json.data && typeof json.data === 'object' ? json.data : {};
+    // 自建腾讯云 CloudBase 转发函数（国内可访问），不再依赖公共 CORS 代理。
+    const json = await fetchJsonOnce(`${CLOUD_RELAY_URL}?${query}`, 15000);
+    return parseEtaResponse(json);
   }
 
   /* ------------------------------------------------------------------ */
@@ -436,19 +437,10 @@
   }
 
   async function requestWeather() {
-    try {
-      const json = await fetchJsonOnce(WEATHER_URL, 5000);
-      if (json && json.current && typeof json.current === 'object') return json;
-    } catch (_) {
-      /* 直连失败（如被 Cloudflare 验证或网络不通）时改走转发池 */
-    }
-
-    return requestViaRelayPool(
-      WEATHER_URL,
-      (item) => !!(item && item.current && typeof item.current === 'object'),
-      () => '天气数据格式异常',
-      '天气服务暂时不可用'
-    );
+    // 天气直连 Open-Meteo（诊断确认手机网络可直连）；失败时页面显示“天气未知”。
+    const json = await fetchJsonOnce(WEATHER_URL, 6000);
+    if (!json || !json.current || typeof json.current !== 'object') throw new Error('天气数据格式异常');
+    return json;
   }
 
   function initRainLayer() {
